@@ -1,0 +1,187 @@
+version: '3.9'
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+      args:
+        PYTHON_VERSION: 3.12
+    container_name: grace-link-api
+    volumes:
+      - ./app:/app
+      # Virtual environment caching volume (performance improvement)
+      - venv_cache:/app/.venv
+    ports:
+      - "8000:8000"     # FastAPI server
+      - "5678:5678"     # Debugger port (debugpy)
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://devuser:devpass@db:5432/devdb
+      - REDIS_URL=redis://redis:6379/0
+      - SECRET_KEY=dev-secret-key-change-in-production
+      - ENVIRONMENT=development
+      - PYTHONUNBUFFERED=1  # Disable Python output buffering
+      - MAIL_SERVER=mailhog
+      - MAIL_PORT=1025
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload --reload-dir /app
+    depends_on:
+      db:
+        condition: service_healthy  # Start after healthcheck passes
+      redis:
+        condition: service_healthy
+      mailhog:
+        condition: service_started
+    networks:
+      - dev-network
+    # API server healthcheck
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  db:
+    image: postgres:17-alpine
+    container_name: postgres-db
+    environment:
+      - POSTGRES_USER=devuser
+      - POSTGRES_PASSWORD=devpass
+      - POSTGRES_DB=devdb
+      - POSTGRES_INITDB_ARGS=--encoding=UTF-8 --lc-collate=en_US.utf8 --lc-ctype=en_US.utf8
+      # Performance tuning for development (needs adjustment for production)
+      - POSTGRES_HOST_AUTH_METHOD=scram-sha-256
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      # Backup directory
+      - ./backups:/backups
+    ports:
+      - "5432:5432"
+    networks:
+      - dev-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U devuser -d devdb"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    # Resource limits (development environment)
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+        reservations:
+          memory: 256M
+
+  redis:
+    image: redis:8.2-alpine
+    container_name: redis-cache
+    command: >
+      redis-server 
+      --appendonly yes
+      --appendfsync everysec
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
+      --tcp-keepalive 60
+      --timeout 300
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    networks:
+      - dev-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+        reservations:
+          memory: 128M
+
+  mailhog:
+    image: mailhog/mailhog:v1.0.1
+    container_name: mailhog
+    ports:
+      - "1025:1025"  # SMTP server
+      - "8025:8025"  # Web UI
+    networks:
+      - dev-network
+    environment:
+      - MH_STORAGE=memory  # Memory storage (for development)
+      - MH_UI_WEB_PATH=/mailhog  # Web UI path customization (optional)
+
+  # pgAdmin - PostgreSQL management tool
+  pgadmin:
+    image: dpage/pgadmin4:8.11  # Latest version as of September 2025
+    container_name: pgadmin
+    environment:
+      - PGADMIN_DEFAULT_EMAIL=admin@admin.com
+      - PGADMIN_DEFAULT_PASSWORD=admin
+      - PGADMIN_LISTEN_PORT=80
+      - PGADMIN_CONFIG_SERVER_MODE=False  # Desktop mode (for development)
+      - PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED=False  # Development environment setting
+    ports:
+      - "5050:80"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+      # Auto-load pgAdmin server configuration (optional)
+      - ./pgadmin_servers.json:/pgadmin4/servers.json:ro
+    depends_on:
+      - db
+    networks:
+      - dev-network
+    profiles:
+      - tools  # Run selectively with: docker-compose --profile tools up
+
+  # RedisInsight - Redis GUI (optional, newly added)
+  redis-insight:
+    image: redis/redisinsight:2.54  # Official Redis GUI tool
+    container_name: redis-insight
+    ports:
+      - "5540:5540"
+    volumes:
+      - redis-insight:/data
+    networks:
+      - dev-network
+    depends_on:
+      - redis
+    profiles:
+      - tools  # Selective execution
+
+  # Adminer - Lightweight DB management tool (pgAdmin alternative, optional)
+  adminer:
+    image: adminer:4.8.1
+    container_name: adminer
+    ports:
+      - "8080:8080"
+    networks:
+      - dev-network
+    depends_on:
+      - db
+    environment:
+      - ADMINER_DEFAULT_SERVER=db
+      - ADMINER_DESIGN=pepa-linha  # Theme selection
+    profiles:
+      - tools
+
+networks:
+  dev-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16  # Fixed subnet (prevents conflicts)
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+  pgadmin_data:
+    driver: local
+  redis-insight:
+    driver: local
+  venv_cache:
+    driver: local

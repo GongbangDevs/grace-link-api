@@ -1,0 +1,81 @@
+# Use Python 3.12 stable version
+ARG PYTHON_VERSION=3.12
+FROM python:${PYTHON_VERSION}-slim
+
+WORKDIR /app
+
+# Set environment variables - Python optimization
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_DEFAULT_TIMEOUT=100
+
+# Install system packages - add more development tools
+RUN apt-get update && apt-get install -y \
+    # Compiler and build tools
+    gcc \
+    g++ \
+    make \
+    # PostgreSQL client (v17 compatible)
+    postgresql-client \
+    # Network tools (for healthcheck)
+    curl \
+    # Git (useful in development environment)
+    git \
+    # Python package build dependencies
+    python3-dev \
+    libpq-dev \
+    # Cryptography library dependencies
+    libssl-dev \
+    libffi-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# Upgrade pip
+RUN pip install --upgrade pip setuptools wheel
+
+# Copy and install requirements.txt
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Install additional development packages (latest versions)
+RUN pip install --no-cache-dir \
+    # Debugging tools
+    debugpy==1.8.7 \
+    # Testing tools
+    pytest==8.3.3 \
+    pytest-asyncio==0.24.0 \
+    pytest-cov==5.0.0 \
+    pytest-mock==3.14.0 \
+    # Code quality tools
+    black==24.8.0 \
+    ruff==0.6.8 \
+    mypy==1.11.2 \
+    # Development tools
+    ipython==8.27.0 \
+    ipdb==0.13.13 \
+    # Performance profiling
+    py-spy==0.3.14 \
+    memory-profiler==0.61.0 \
+    # Documentation
+    mkdocs==1.6.1 \
+    mkdocs-material==9.5.34
+
+# Create directory for virtual environment cache (volume mount in docker-compose)
+RUN mkdir -p /app/.venv
+
+# Expose development server ports
+EXPOSE 8000  # FastAPI server
+EXPOSE 5678  # debugpy debugger
+
+# Add healthcheck script
+COPY --chmod=755 <<EOF /usr/local/bin/healthcheck.sh
+#!/bin/sh
+curl -f http://localhost:8000/health || exit 1
+EOF
+
+# Set working directory
+WORKDIR /app
+
+# Default run command (overridden in docker-compose)
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--reload-dir", "/app"]
